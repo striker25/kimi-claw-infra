@@ -1,0 +1,28 @@
+
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+CONFIG_FILE="${CONFIG_FILE:-/etc/kimi-claw/config.env}"
+[[ -f "${CONFIG_FILE}" ]] || { echo "Missing ${CONFIG_FILE}" >&2; exit 1; }
+source "${CONFIG_FILE}"
+
+APP_UID="$(id -u "${CLAW_USER}")"
+
+nft delete table inet claw_killswitch 2>/dev/null || true
+nft add table inet claw_killswitch
+nft 'add chain inet claw_killswitch output { type filter hook output priority -50; policy accept; }'
+nft add rule inet claw_killswitch output \
+  meta skuid "${APP_UID}" \
+  oifname != "lo" \
+  reject with icmpx type admin-prohibited \
+  comment '"claw direct egress denied"'
+
+nft delete table inet claw_proxy_gate 2>/dev/null || true
+nft add table inet claw_proxy_gate
+nft 'add chain inet claw_proxy_gate output { type filter hook output priority -40; policy accept; }'
+nft add rule inet claw_proxy_gate output \
+  meta skuid "${APP_UID}" \
+  oifname "lo" \
+  tcp dport "${TAILSCALE_PROXY_PORT}" \
+  reject with tcp reset \
+  comment '"proxy gate closed"'

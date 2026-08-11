@@ -1,0 +1,9 @@
+
+[Unit]
+Description=Preferred Tailscale exit-node watchdog for claw
+After=tailscale-claw.service claw-killswitch.service
+Requires=tailscale-claw.service claw-killswitch.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tailscale-claw-failover

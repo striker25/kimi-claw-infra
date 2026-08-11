@@ -1,0 +1,15 @@
+
+[Unit]
+Description=Fail-closed egress kill switch for claw
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target tailscale-claw.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/claw-killswitch-apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

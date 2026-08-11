@@ -1,0 +1,36 @@
+
+[Unit]
+Description=Isolated Tailscale userspace SOCKS daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__TAILSCALE_USER__
+Group=__TAILSCALE_USER__
+
+StateDirectory=tailscale-claw
+StateDirectoryMode=0700
+RuntimeDirectory=tailscale-claw
+RuntimeDirectoryMode=0750
+
+ExecStart=/opt/tailscale-claw/bin/tailscaled \
+  --tun=userspace-networking \
+  --socket=/run/tailscale-claw/tailscaled.sock \
+  --statedir=/var/lib/tailscale-claw \
+  --socks5-server=__PROXY_IP__:__PROXY_PORT__ \
+  --outbound-http-proxy-listen=__PROXY_IP__:__PROXY_PORT__
+
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tailscale-claw /run/tailscale-claw
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

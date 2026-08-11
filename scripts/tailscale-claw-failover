@@ -1,0 +1,185 @@
+
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+CONFIG_FILE="${CONFIG_FILE:-/etc/kimi-claw/config.env}"
+[[ -f "${CONFIG_FILE}" ]] || { echo "Missing ${CONFIG_FILE}" >&2; exit 1; }
+source "${CONFIG_FILE}"
+
+TAILSCALE="/opt/tailscale-claw/bin/tailscale"
+SOCKET="/run/tailscale-claw/tailscaled.sock"
+STATE_FILE="/run/tailscale-claw/failover.state"
+LOCK_FILE="/run/tailscale-claw/failover.lock"
+
+APP_UID="$(id -u "${CLAW_USER}")"
+mkdir -p /run/tailscale-claw
+
+exec 9>"${LOCK_FILE}"
+flock -n 9 || exit 0
+
+log() {
+  logger -t tailscale-claw-failover "$*"
+  printf '%s\n' "$*"
+}
+
+gate_exists() {
+  nft list chain inet claw_proxy_gate output >/dev/null 2>&1
+}
+
+close_gate() {
+  gate_exists || {
+    log "ERROR: claw_proxy_gate missing; cannot assert fail-closed gate"
+    return 1
+  }
+  nft flush chain inet claw_proxy_gate output
+  nft add rule inet claw_proxy_gate output \
+    meta skuid "${APP_UID}" \
+    oifname "lo" \
+    tcp dport "${TAILSCALE_PROXY_PORT}" \
+    reject with tcp reset \
+    comment '"proxy gate closed"'
+}
+
+open_gate() {
+  gate_exists || {
+    log "ERROR: claw_proxy_gate missing; refusing to open"
+    return 1
+  }
+  nft flush chain inet claw_proxy_gate output
+}
+
+node_reachable() {
+  local node="$1"
+  "${TAILSCALE}" \
+    --socket="${SOCKET}" \
+    ping \
+    --c=1 \
+    "--timeout=${TAILSCALE_PING_TIMEOUT}" \
+    --until-direct=false \
+    "${node}" >/dev/null 2>&1
+}
+
+set_exit() {
+  local node="$1"
+  "${TAILSCALE}" \
+    --socket="${SOCKET}" \
+    set \
+    "--exit-node=${node}" \
+    --exit-node-allow-lan-access=false >/dev/null 2>&1
+}
+
+write_state() {
+  local active="$1"
+  local last_primary_check="$2"
+  local node="${3:-none}"
+
+  cat > "${STATE_FILE}.tmp" <<STATE
+ACTIVE=${active}
+ACTIVE_NODE=${node}
+LAST_PRIMARY_CHECK=${last_primary_check}
+STATE
+  mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+}
+
+ACTIVE="unknown"
+ACTIVE_NODE="none"
+LAST_PRIMARY_CHECK=0
+
+if [[ -f "${STATE_FILE}" ]]; then
+  source "${STATE_FILE}" || true
+fi
+
+case "${ACTIVE}" in
+  primary|secondary|none|unknown) ;;
+  *) ACTIVE="unknown" ;;
+esac
+[[ "${LAST_PRIMARY_CHECK:-}" =~ ^[0-9]+$ ]] || LAST_PRIMARY_CHECK=0
+
+NOW="$(date +%s)"
+
+if [[ ! -S "${SOCKET}" ]]; then
+  close_gate || true
+  write_state "none" "${LAST_PRIMARY_CHECK}" "none"
+  log "Tailscale socket unavailable; proxy gate CLOSED"
+  exit 0
+fi
+
+case "${ACTIVE}" in
+  primary)
+    if node_reachable "${PRIMARY_EXIT_NODE}"; then
+      open_gate
+      write_state "primary" "${NOW}" "${PRIMARY_EXIT_NODE}"
+      exit 0
+    fi
+
+    log "${PRIMARY_EXIT_NODE} unreachable; trying ${SECONDARY_EXIT_NODE}"
+
+    if node_reachable "${SECONDARY_EXIT_NODE}" && set_exit "${SECONDARY_EXIT_NODE}"; then
+      open_gate
+      write_state "secondary" "${NOW}" "${SECONDARY_EXIT_NODE}"
+      log "Failover: using ${SECONDARY_EXIT_NODE}; primary retry in ${PRIMARY_RETRY_SECONDS}s"
+      exit 0
+    fi
+
+    close_gate
+    write_state "none" "${NOW}" "none"
+    log "Both permitted exit nodes unavailable; proxy gate CLOSED"
+    ;;
+
+  secondary)
+    if ! node_reachable "${SECONDARY_EXIT_NODE}"; then
+      log "${SECONDARY_EXIT_NODE} unreachable; retrying ${PRIMARY_EXIT_NODE} immediately"
+
+      if node_reachable "${PRIMARY_EXIT_NODE}" && set_exit "${PRIMARY_EXIT_NODE}"; then
+        open_gate
+        write_state "primary" "${NOW}" "${PRIMARY_EXIT_NODE}"
+        log "Recovered: switched to ${PRIMARY_EXIT_NODE}"
+        exit 0
+      fi
+
+      close_gate
+      write_state "none" "${NOW}" "none"
+      log "Neither permitted exit node reachable; proxy gate CLOSED"
+      exit 0
+    fi
+
+    if (( NOW - LAST_PRIMARY_CHECK >= PRIMARY_RETRY_SECONDS )); then
+      log "Primary retry window reached; testing ${PRIMARY_EXIT_NODE}"
+
+      if node_reachable "${PRIMARY_EXIT_NODE}" && set_exit "${PRIMARY_EXIT_NODE}"; then
+        open_gate
+        write_state "primary" "${NOW}" "${PRIMARY_EXIT_NODE}"
+        log "Primary restored: ${PRIMARY_EXIT_NODE}"
+        exit 0
+      fi
+
+      open_gate
+      write_state "secondary" "${NOW}" "${SECONDARY_EXIT_NODE}"
+      log "${PRIMARY_EXIT_NODE} unavailable; staying on ${SECONDARY_EXIT_NODE}"
+      exit 0
+    fi
+
+    open_gate
+    write_state "secondary" "${LAST_PRIMARY_CHECK}" "${SECONDARY_EXIT_NODE}"
+    ;;
+
+  none|unknown|*)
+    if node_reachable "${PRIMARY_EXIT_NODE}" && set_exit "${PRIMARY_EXIT_NODE}"; then
+      open_gate
+      write_state "primary" "${NOW}" "${PRIMARY_EXIT_NODE}"
+      log "Using preferred exit node ${PRIMARY_EXIT_NODE}"
+      exit 0
+    fi
+
+    if node_reachable "${SECONDARY_EXIT_NODE}" && set_exit "${SECONDARY_EXIT_NODE}"; then
+      open_gate
+      write_state "secondary" "${NOW}" "${SECONDARY_EXIT_NODE}"
+      log "Primary unavailable; using ${SECONDARY_EXIT_NODE}; primary retry in ${PRIMARY_RETRY_SECONDS}s"
+      exit 0
+    fi
+
+    close_gate
+    write_state "none" "${NOW}" "none"
+    log "No permitted exit node reachable; proxy gate CLOSED"
+    ;;
+esac
