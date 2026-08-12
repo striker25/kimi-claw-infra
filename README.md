@@ -7,7 +7,12 @@ This repository captures the custom setup built around the Kimi-provisioned
 OpenClaw VM. It deliberately does **not** try to reproduce Kimi's proprietary
 base image or reinstall OpenClaw itself from scratch.
 
-## Desired architecture
+## Gateway functional watchdog
+
+`watchdog/` and `systemd/kimi-claw-watchdog.*` provide a root-managed
+functional watchdog for the provider-managed OpenClaw Gateway. See
+[`watchdog/README.md`](watchdog/README.md) for its health signal, restart
+policy, installation, and safe test mode.
 
 ```text
 apps / automations (user claw)

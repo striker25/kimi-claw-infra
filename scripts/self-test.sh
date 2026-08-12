@@ -12,6 +12,8 @@ required=(
   scripts/claw-killswitch-apply scripts/tailscale-claw-failover
   systemd/tailscale-claw.service systemd/claw-killswitch.service
   systemd/tailscale-claw-failover.service systemd/tailscale-claw-failover.timer
+  systemd/kimi-claw-watchdog.service systemd/kimi-claw-watchdog.timer
+  watchdog/watchdog.sh watchdog/watchdog.env.example watchdog/README.md
   openclaw/AGENTS_APPEND.md
   openclaw/skills/install-claw-app/SKILL.md
   openclaw/skills/run-claw-automation/SKILL.md
@@ -31,5 +33,7 @@ grep -q -- '--tun=userspace-networking' "${ROOT}/systemd/tailscale-claw.service"
 grep -q 'claw_killswitch' "${ROOT}/scripts/claw-killswitch-apply"
 grep -q 'ds223-fernando' "${ROOT}/config.env.example"
 grep -q 'SECONDARY_EXIT_NODE=pi' "${ROOT}/config.env.example"
+grep -q 'OnUnitInactiveSec=60s' "${ROOT}/systemd/kimi-claw-watchdog.timer"
+grep -q 'gateway health --json' "${ROOT}/watchdog/watchdog.sh"
 
 echo "Repo self-test: PASS"

@@ -1,0 +1,17 @@
+[Unit]
+Description=Functional watchdog for the root-managed OpenClaw Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/kimi-claw-watchdog/watchdog.sh
+TimeoutStartSec=7min
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
